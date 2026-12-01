@@ -110,7 +110,8 @@ case "$CMD" in
       export ANDROID_HOST_CXX=g++-14
       export PIP_BREAK_SYSTEM_PACKAGES=1
 
-      eval "$(build_files/android/build_turnip.sh)"
+      TURNIP_ENV="$(bash build_files/android/build_turnip.sh)"
+      eval "$TURNIP_ENV"
 
       mkdir -p "$OUT/adrenotools/include" "$OUT/adrenotools/build/lib/linkernsbypass" "$OUT/adrenotools/build/src/hook"
       cp -r "$BLENDER_ANDROID_ADRENOTOOLS/include/." "$OUT/adrenotools/include/"
@@ -133,7 +134,8 @@ case "$CMD" in
     if [ ! -f "$OUT/lib/libOpenImageDenoise_core.a" ]; then
       export BLENDER_ANDROID_OIDN_DEPS="${RUNNER_TEMP}/oidn-work"
       export LIBDIR="$PWD/lib/android_arm64"
-      eval "$(build_files/android/build_oidn.sh)"
+      OIDN_ENV="$(bash build_files/android/build_oidn.sh)"
+      eval "$OIDN_ENV"
       mkdir -p "$OUT"
       cp -a "$BLENDER_ANDROID_OIDN_ROOT/." "$OUT/"
       rm -rf "${RUNNER_TEMP}/oidn-work"

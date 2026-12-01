@@ -74,22 +74,27 @@ case "$CMD" in
   libs)
     git lfs install --skip-repo
 
+    # actions/checkout@v4 writes a GitHub Authorization extraheader into .git/config.
+    # git-lfs forwards that header to projects.blender.org, which rejects it with 401.
+    git config --local --unset-all http.https://github.com/.extraheader 2>/dev/null || true
+    git config --local --unset-all http.extraheader 2>/dev/null || true
+
     echo "=== Fetching Blender source LFS objects from projects.blender.org ==="
     git config --local lfs.url "https://projects.blender.org/blender/blender.git/info/lfs"
-    git lfs pull
+    GIT_TERMINAL_PROMPT=0 git -c credential.helper= lfs pull
     rm -rf .git/lfs/objects
 
     echo "=== Cloning lib/android_arm64 ==="
     rm -rf lib/android_arm64
-    git clone --depth 1 --branch main \
+    GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 --branch main \
       https://projects.blender.org/blender/lib-android_arm64.git lib/android_arm64
     rm -rf lib/android_arm64/.git
 
     echo "=== Cloning lib/linux_x64 (excluding unused desktop GPU SDKs) ==="
     rm -rf lib/linux_x64
-    GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --branch blender-v5.3-release \
+    GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 git -c credential.helper= clone --depth 1 --branch blender-v5.3-release \
       https://projects.blender.org/blender/lib-linux_x64.git lib/linux_x64
-    git -C lib/linux_x64 lfs pull \
+    GIT_TERMINAL_PROMPT=0 git -C lib/linux_x64 -c credential.helper= lfs pull \
       --exclude="dpcpp/*,hiprt/*,level-zero/*"
     rm -rf lib/linux_x64/.git
     df -h

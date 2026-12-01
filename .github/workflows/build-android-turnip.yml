@@ -1,0 +1,81 @@
+name: Build Blender Android (Turnip + MCP)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_tag:
+        description: "Mesa Turnip git tag"
+        default: "mesa-26.2.8"
+      with_oidn:
+        description: "Build static OpenImageDenoise"
+        type: boolean
+        default: true
+      publish_release:
+        description: "Publish APK to GitHub Releases"
+        type: boolean
+        default: true
+  push:
+    branches: [android]
+    paths-ignore: ["**.md"]
+
+permissions:
+  contents: write
+
+env:
+  ANDROID_NDK_VERSION: "30.0.16248370"
+  ANDROID_API: "29"
+  ANDROID_ABI: "arm64-v8a"
+  MESA_TAG: ${{ github.event.inputs.mesa_tag || 'mesa-26.2.8' }}
+  ADRENOTOOLS_REV: "8fae8ce254dfc1344527e05301e43f37dea2df80"
+  OIDN_VERSION: "2.5.0"
+
+jobs:
+  build-turnip-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          lfs: true
+      - name: Free disk space
+        run: bash build_files/android/ci_build_turnip.sh cleanup
+      - name: Install host deps
+        run: bash build_files/android/ci_build_turnip.sh deps
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install Android SDK & NDK r30
+        run: bash build_files/android/ci_build_turnip.sh sdk
+      - name: Fetch prebuilt libs
+        run: bash build_files/android/ci_build_turnip.sh libs
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/turnip-out
+          key: turnip-v2-${{ env.MESA_TAG }}-${{ env.ADRENOTOOLS_REV }}-ndk${{ env.ANDROID_NDK_VERSION }}
+      - name: Build Turnip & libadrenotools
+        run: bash build_files/android/ci_build_turnip.sh turnip
+      - if: ${{ github.event.inputs.with_oidn != 'false' }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/oidn-install
+          key: oidn-v1-${{ env.OIDN_VERSION }}-ndk${{ env.ANDROID_NDK_VERSION }}
+      - name: Build static OpenImageDenoise
+        if: ${{ github.event.inputs.with_oidn != 'false' }}
+        run: bash build_files/android/ci_build_turnip.sh oidn
+      - name: Build Blender Android Turnip APK
+        run: bash build_files/android/ci_build_turnip.sh build
+      - name: Verify APK
+        run: bash build_files/android/ci_build_turnip.sh verify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blender-android-turnip-mcp-apk
+          path: |
+            ${{ env.OUT_APK }}
+            ${{ env.OUT_APK }}.sha256
+      - name: Publish Release
+        if: ${{ github.event.inputs.publish_release != 'false' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash build_files/android/ci_build_turnip.sh release

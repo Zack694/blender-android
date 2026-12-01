@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
-          lfs: true
+          lfs: false
       - name: Free disk space
         run: bash build_files/android/ci_build_turnip.sh cleanup
       - name: Install host deps

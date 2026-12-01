@@ -10,17 +10,17 @@ FRAGMENT_SHADER_CREATE_INFO(overlay_background)
 
 float dither()
 {
-  /* 4x4 bayer matrix prepared for 8bit UNORM precision error. */
-  /* NOTE(Metal): Declaring constant array in function scope to avoid increasing local shader
-   * memory pressure. */
-#define P(x) (((x + 0.5f) * (1.0f / 16.0f) - 0.5f) * (1.0f / 255.0f))
-  constexpr float4 dither_mat4x4[4] = {float4(P(0.0f), P(8.0f), P(2.0f), P(10.0f)),
-                                       float4(P(12.0f), P(4.0f), P(14.0f), P(6.0f)),
-                                       float4(P(3.0f), P(11.0f), P(1.0f), P(9.0f)),
-                                       float4(P(15.0f), P(7.0f), P(13.0f), P(5.0f))};
-#undef P
-  int2 co = int2(gl_FragCoord.xy) % 4;
-  return dither_mat4x4[co.x][co.y];
+  /* 4x4 bayer matrix prepared for 8bit UNORM precision error.
+   * Computed algebraically instead of indexing a function-scope constant array,
+   * which Qualcomm Adreno's Vulkan compiler (EV031) fails to link — skipping the
+   * background pass and causing a hall-of-mirrors viewport trail on stock Adreno. */
+  int2 co = int2(gl_FragCoord.xy) & 3;
+  int x0 = co.x & 1;
+  int x1 = (co.x >> 1) & 1;
+  int xy0 = (co.x ^ co.y) & 1;
+  int xy1 = ((co.x ^ co.y) >> 1) & 1;
+  float bayer = float((xy0 << 3) | (x0 << 2) | (xy1 << 1) | x1);
+  return ((bayer + 0.5f) * (1.0f / 16.0f) - 0.5f) * (1.0f / 255.0f);
 }
 
 void main()

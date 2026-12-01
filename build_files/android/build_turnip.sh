@@ -19,7 +19,8 @@ exec 3>&1 1>&2
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
 # Pinned so a Turnip APK is reproducible; bump deliberately.
-MESA_TAG="${BLENDER_ANDROID_MESA_TAG:-mesa-26.2.3}"
+# mesa-26.2.8 ships mature Adreno 710 (a710) Vulkan 1.4 support and fixes.
+MESA_TAG="${BLENDER_ANDROID_MESA_TAG:-mesa-26.2.8}"
 ADRENOTOOLS_REV="${BLENDER_ANDROID_ADRENOTOOLS_REV:-8fae8ce254dfc1344527e05301e43f37dea2df80}"
 MESON_VERSION="1.9.1"
 GLSLANG_VERSION="16.6.0"
@@ -45,6 +46,7 @@ if [ ! -f "$ADRENOTOOLS_DIR/build/libadrenotools.a" ]; then
     -DCMAKE_TOOLCHAIN_FILE="$ANDROID_TOOLCHAIN_FILE" \
     -DANDROID_ABI="$ANDROID_ABI" \
     -DANDROID_PLATFORM="android-$ANDROID_API" \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DCMAKE_BUILD_TYPE=Release
   ninja -C "$ADRENOTOOLS_DIR/build"
 else

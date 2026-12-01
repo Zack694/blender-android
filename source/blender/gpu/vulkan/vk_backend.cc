@@ -16,7 +16,9 @@
 #ifdef WITH_ADRENOTOOLS
 #  include <adrenotools/driver.h>
 #  include <android/log.h>
+#  include <cctype>
 #  include <cstdlib>
+#  include <cstring>
 #  include <dlfcn.h>
 #  include <string>
 #  include <sys/system_properties.h>
@@ -262,6 +264,72 @@ static void vk_restrict_loader_layers()
 #endif
 
 #ifdef WITH_ADRENOTOOLS
+static bool android_read_trimmed_file(const char *path, char *out, size_t out_size)
+{
+  if (out_size == 0) {
+    return false;
+  }
+  FILE *fp = fopen(path, "r");
+  if (fp == nullptr) {
+    return false;
+  }
+  const size_t n = fread(out, 1, out_size - 1, fp);
+  fclose(fp);
+  out[n] = '\0';
+  size_t len = n;
+  while (len > 0 && std::isspace(static_cast<unsigned char>(out[len - 1]))) {
+    out[--len] = '\0';
+  }
+  size_t start = 0;
+  while (start < len && std::isspace(static_cast<unsigned char>(out[start]))) {
+    start++;
+  }
+  if (start > 0) {
+    memmove(out, out + start, len - start + 1);
+    len -= start;
+  }
+  return len > 0;
+}
+
+static bool android_turnip_probe_devices(PFN_vkGetInstanceProcAddr get_instance_proc_addr)
+{
+  PFN_vkCreateInstance create_instance = reinterpret_cast<PFN_vkCreateInstance>(
+      get_instance_proc_addr(VK_NULL_HANDLE, "vkCreateInstance"));
+  if (create_instance == nullptr) {
+    return false;
+  }
+  VkApplicationInfo app_info = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  app_info.pApplicationName = "BlenderTurnipProbe";
+  app_info.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
+  app_info.pEngineName = "Blender";
+  app_info.engineVersion = VK_MAKE_VERSION(1, 0, 0);
+  app_info.apiVersion = VK_API_VERSION_1_1;
+
+  VkInstanceCreateInfo inst_info = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  inst_info.pApplicationInfo = &app_info;
+
+  VkInstance probe_instance = VK_NULL_HANDLE;
+  if (create_instance(&inst_info, nullptr, &probe_instance) != VK_SUCCESS ||
+      probe_instance == VK_NULL_HANDLE)
+  {
+    return false;
+  }
+
+  PFN_vkEnumeratePhysicalDevices enum_devices = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(
+      get_instance_proc_addr(probe_instance, "vkEnumeratePhysicalDevices"));
+  PFN_vkDestroyInstance destroy_instance = reinterpret_cast<PFN_vkDestroyInstance>(
+      get_instance_proc_addr(probe_instance, "vkDestroyInstance"));
+
+  uint32_t device_count = 0;
+  if (enum_devices != nullptr) {
+    enum_devices(probe_instance, &device_count, nullptr);
+  }
+  if (destroy_instance != nullptr) {
+    destroy_instance(probe_instance, nullptr);
+  }
+  return device_count > 0;
+}
+
 /**
  * Load Mesa Turnip in place of the vendor driver.
  *
@@ -273,6 +341,13 @@ static void vk_restrict_loader_layers()
  */
 static bool android_try_load_turnip()
 {
+  static bool attempted = false;
+  static bool loaded = false;
+  if (attempted) {
+    return loaded;
+  }
+  attempted = true;
+
   Dl_info info = {};
   if (dladdr(reinterpret_cast<const void *>(&android_try_load_turnip), &info) == 0 ||
       info.dli_fname == nullptr)
@@ -291,26 +366,71 @@ static bool android_try_load_turnip()
   const std::string driver_path = native_lib_dir + driver_name;
 
   /* Only the Turnip flavour of the APK ships the driver, so its presence is what
-   * selects it. A build cannot be told apart at runtime any other way, and users
-   * installing a release have no means of setting a property. */
+   * selects it. Allow overrides via system property (`debug.blender.turnip`) or
+   * `/sdcard/Download/Blender/turnip.txt` (0/1) for devices without ADB access. */
   char prop[PROP_VALUE_MAX] = {};
-  const bool use_turnip = (__system_property_get("debug.blender.turnip", prop) > 0) ?
-                              (atoi(prop) != 0) :
-                              (access(driver_path.c_str(), R_OK) == 0);
+  bool use_turnip = (access(driver_path.c_str(), R_OK) == 0);
+  if (__system_property_get("debug.blender.turnip", prop) > 0) {
+    use_turnip = (atoi(prop) != 0);
+  }
+  else if (android_read_trimmed_file("/sdcard/Download/Blender/turnip.txt", prop, sizeof(prop))) {
+    use_turnip = (atoi(prop) != 0);
+  }
   if (!use_turnip) {
+    CLOG_INFO(&LOG, "Turnip disabled or driver not bundled; using vendor Vulkan driver.");
     return false;
   }
 
-  /* Tiled rendering faults the GPU on a7xx within a second or two of the first
-   * frame, so draw straight to system memory instead. Mesa reads its tunables
-   * from the environment before system properties, and an app may not read the
-   * vendor.* ones, which makes this the only way to reach them in-process. */
+  /* Detect GPU model to choose optimal Turnip tiling mode:
+   * - Adreno 710/720 support GMEM tiling cleanly in Mesa 26.2.x; leaving TU_DEBUG unset lets
+   *   Mesa's autotuner use fast on-chip GMEM tile memory instead of forcing slow sysmem.
+   * - Other a7xx/a8xx GPUs keep the safe `sysmem` default unless overridden.
+   * Users or tools can override via `debug.blender.tu_debug` or
+   * `/sdcard/Download/Blender/tu_debug.txt` (use `auto`, `gmem`, `sysmem`, `nolrz`, etc.). */
+  char gpu_model[128] = {};
+  android_read_trimmed_file("/sys/class/kgsl/kgsl-3d0/gpu_model", gpu_model, sizeof(gpu_model));
+  const bool prefer_autotuner_gmem = (strncmp(gpu_model, "Adreno710", 9) == 0 ||
+                                      strncmp(gpu_model, "Adreno720", 9) == 0);
+
   char tu_debug[PROP_VALUE_MAX] = {};
-  if (__system_property_get("debug.blender.tu_debug", tu_debug) <= 0) {
-    BLI_strncpy(tu_debug, "sysmem", sizeof(tu_debug));
+  bool has_override = (__system_property_get("debug.blender.tu_debug", tu_debug) > 0);
+  if (!has_override) {
+    has_override = android_read_trimmed_file(
+        "/sdcard/Download/Blender/tu_debug.txt", tu_debug, sizeof(tu_debug));
   }
-  setenv("TU_DEBUG", tu_debug, 1);
-  __android_log_print(ANDROID_LOG_INFO, "blender-turnip", "TU_DEBUG=%s", tu_debug);
+  if (!has_override) {
+    if (prefer_autotuner_gmem) {
+      BLI_strncpy(tu_debug, "auto", sizeof(tu_debug));
+    }
+    else {
+      BLI_strncpy(tu_debug, "sysmem", sizeof(tu_debug));
+    }
+  }
+
+  if (tu_debug[0] == '\0' || strcmp(tu_debug, "auto") == 0 || strcmp(tu_debug, "default") == 0 ||
+      strcmp(tu_debug, "none") == 0)
+  {
+    unsetenv("TU_DEBUG");
+    __android_log_print(ANDROID_LOG_INFO,
+                        "blender-turnip",
+                        "GPU=%s TU_DEBUG=(autotuner)",
+                        gpu_model[0] ? gpu_model : "unknown");
+    CLOG_INFO(&LOG,
+              "Turnip: GPU=[%s] TU_DEBUG=(autotuner/GMEM)",
+              gpu_model[0] ? gpu_model : "unknown");
+  }
+  else {
+    setenv("TU_DEBUG", tu_debug, 1);
+    __android_log_print(ANDROID_LOG_INFO,
+                        "blender-turnip",
+                        "GPU=%s TU_DEBUG=%s",
+                        gpu_model[0] ? gpu_model : "unknown",
+                        tu_debug);
+    CLOG_INFO(&LOG,
+              "Turnip: GPU=[%s] TU_DEBUG=[%s]",
+              gpu_model[0] ? gpu_model : "unknown",
+              tu_debug);
+  }
 
   void *libvulkan = adrenotools_open_libvulkan(RTLD_NOW,
                                                ADRENOTOOLS_DRIVER_CUSTOM,
@@ -328,16 +448,34 @@ static bool android_try_load_turnip()
                       driver_name,
                       libvulkan);
   if (libvulkan == nullptr) {
+    const char *err = dlerror();
+    __android_log_print(ANDROID_LOG_WARN,
+                        "blender-turnip",
+                        "adrenotools_open_libvulkan failed (%s); falling back to vendor driver",
+                        err ? err : "unknown");
+    CLOG_WARN(&LOG,
+              "Turnip: adrenotools_open_libvulkan failed (%s); falling back to vendor Vulkan.",
+              err ? err : "unknown");
     return false;
   }
   PFN_vkGetInstanceProcAddr get_instance_proc_addr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
       dlsym(libvulkan, "vkGetInstanceProcAddr"));
   if (get_instance_proc_addr == nullptr) {
     __android_log_print(ANDROID_LOG_ERROR, "blender-turnip", "no vkGetInstanceProcAddr in driver");
+    CLOG_WARN(&LOG, "Turnip: missing vkGetInstanceProcAddr; falling back to vendor Vulkan.");
+    return false;
+  }
+  if (!android_turnip_probe_devices(get_instance_proc_addr)) {
+    __android_log_print(ANDROID_LOG_WARN,
+                        "blender-turnip",
+                        "Turnip reported 0 Vulkan devices; falling back to vendor driver");
+    CLOG_WARN(&LOG, "Turnip: 0 physical devices enumerated; falling back to vendor Vulkan.");
     return false;
   }
   volkInitializeCustom(get_instance_proc_addr);
   __android_log_print(ANDROID_LOG_INFO, "blender-turnip", "loaded %s", driver_name);
+  CLOG_INFO(&LOG, "Turnip: loaded %s successfully.", driver_name);
+  loaded = true;
   return true;
 }
 #endif
@@ -675,9 +813,10 @@ void VKBackend::detect_workarounds(VKDevice &device)
     GCaps.texture_pool_workaround = true;
   }
 
-  /* Some Qualcomm drivers keep command-buffer-local state written by `vkCmdSetViewport` across
-   * command buffer resets. */
-  if (GPU_type_matches(GPU_DEVICE_QUALCOMM, GPU_OS_ANY, GPU_DRIVER_ANY)) {
+  /* Some proprietary Qualcomm drivers keep command-buffer-local state written by
+   * `vkCmdSetViewport` across command buffer resets. Mesa Turnip handles dynamic
+   * viewport/scissor cleanly and avoids unnecessary pipeline permutations. */
+  if (GPU_type_matches(GPU_DEVICE_QUALCOMM, GPU_OS_ANY, GPU_DRIVER_OFFICIAL)) {
     workarounds.static_viewport_scissor = true;
   }
 
@@ -772,7 +911,7 @@ void VKBackend::detect_workarounds(VKDevice &device)
    * similar issues. It might be an oversight. Will wait for feedback from the driver developers
    * and perform some out of bounds error checks.
    */
-  if (GPU_type_matches(GPU_DEVICE_QUALCOMM, GPU_OS_ANY, GPU_DRIVER_ANY)) {
+  if (GPU_type_matches(GPU_DEVICE_QUALCOMM, GPU_OS_ANY, GPU_DRIVER_OFFICIAL)) {
     extensions.vertex_input_dynamic_state = false;
   }
 

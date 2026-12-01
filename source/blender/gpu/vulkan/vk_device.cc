@@ -288,12 +288,45 @@ void VKDevice::init_physical_device_features()
   vk_physical_device_vulkan_12_features_.sType =
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
 
-  features.pNext = &vk_physical_device_vulkan_11_features_;
-  vk_physical_device_vulkan_11_features_.pNext = &vk_physical_device_vulkan_12_features_;
-  vk_physical_device_vulkan_12_features_.pNext =
-      &vk_physical_device_acceleration_structure_features_;
+  if (vk_physical_device_properties_.apiVersion >= VK_API_VERSION_1_2) {
+    features.pNext = &vk_physical_device_vulkan_11_features_;
+    vk_physical_device_vulkan_11_features_.pNext = &vk_physical_device_vulkan_12_features_;
+    vk_physical_device_vulkan_12_features_.pNext =
+        &vk_physical_device_acceleration_structure_features_;
 
-  vkGetPhysicalDeviceFeatures2(vk_physical_device_, &features);
+    vkGetPhysicalDeviceFeatures2(vk_physical_device_, &features);
+  }
+  else {
+    /* Vulkan 1.1 drivers ignore VkPhysicalDeviceVulkan12Features; query the promoted
+     * 1.2 feature structs via their individual extensions and mirror into the 1.2 struct. */
+    VkPhysicalDeviceTimelineSemaphoreFeatures features_timeline = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
+    VkPhysicalDeviceBufferDeviceAddressFeatures features_bda = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
+    VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures features_sep_ds = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES};
+    VkPhysicalDeviceHostQueryResetFeatures features_hqr = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES};
+    VkPhysicalDeviceScalarBlockLayoutFeatures features_scalar = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES};
+
+    features.pNext = &features_timeline;
+    features_timeline.pNext = &features_bda;
+    features_bda.pNext = &features_sep_ds;
+    features_sep_ds.pNext = &features_hqr;
+    features_hqr.pNext = &features_scalar;
+    features_scalar.pNext = &vk_physical_device_acceleration_structure_features_;
+
+    vkGetPhysicalDeviceFeatures2(vk_physical_device_, &features);
+
+    vk_physical_device_vulkan_12_features_.timelineSemaphore = features_timeline.timelineSemaphore;
+    vk_physical_device_vulkan_12_features_.bufferDeviceAddress = features_bda.bufferDeviceAddress;
+    vk_physical_device_vulkan_12_features_.separateDepthStencilLayouts =
+        features_sep_ds.separateDepthStencilLayouts;
+    vk_physical_device_vulkan_12_features_.hostQueryReset = features_hqr.hostQueryReset;
+    vk_physical_device_vulkan_12_features_.scalarBlockLayout = features_scalar.scalarBlockLayout;
+  }
+
   vk_physical_device_features_ = features.features;
 }
 
@@ -433,6 +466,7 @@ GPUDeviceType VKDevice::device_type() const
       return GPU_DEVICE_INTEL;
 
     case VK_DRIVER_ID_QUALCOMM_PROPRIETARY:
+    case VK_DRIVER_ID_MESA_TURNIP:
       return GPU_DEVICE_QUALCOMM;
 
     case VK_DRIVER_ID_MOLTENVK:
@@ -462,6 +496,7 @@ GPUDriverType VKDevice::driver_type() const
 
     case VK_DRIVER_ID_MOLTENVK:
     case VK_DRIVER_ID_MESA_RADV:
+    case VK_DRIVER_ID_MESA_TURNIP:
     case VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA:
     case VK_DRIVER_ID_MESA_NVK:
       return GPU_DRIVER_OPENSOURCE;

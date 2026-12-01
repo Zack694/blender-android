@@ -287,7 +287,11 @@ void begin_rendering_fallback(VKCommandBufferInterface &command_buffer,
     clear_values[clear_count++] = data.color_attachments[i].clearValue;
   }
   if (data.depth_format != VK_FORMAT_UNDEFINED) {
-    clear_values[clear_count++] = data.depth_attachment.clearValue;
+    VkClearValue ds_clear = data.depth_attachment.clearValue;
+    if (data.stencil_format != VK_FORMAT_UNDEFINED) {
+      ds_clear.depthStencil.stencil = data.stencil_attachment.clearValue.depthStencil.stencil;
+    }
+    clear_values[clear_count++] = ds_clear;
   }
   else if (data.stencil_format != VK_FORMAT_UNDEFINED) {
     clear_values[clear_count++] = data.stencil_attachment.clearValue;

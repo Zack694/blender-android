@@ -111,20 +111,30 @@ if(ADRENOTOOLS_ROOT)
   endif()
   # Android only extracts native libraries named lib*.so, and the soname must match the file
   # name for vk_backend.cc to load it by that name.
+  #
+  # The driver also links private platform libraries (`libcutils.so`, `libhardware.so`) that an
+  # app namespace does not expose. Staging shims under those exact names in jniLibs shadows
+  # Android's real `/system/lib64/libcutils.so` and `libhardware.so` inside libadrenotools's
+  # hook namespace, breaking `/system/lib64/libvulkan.so` on Android 15/16 (e.g. missing
+  # `property_get_bool` or stubbed `hw_get_module`). Retarget Turnip's DT_NEEDED entries to
+  # uniquely named shim libraries so system libraries are never shadowed.
   file(COPY_FILE "${TURNIP_DRIVER}" "${jni_dir}/libvulkan_turnip.so")
   execute_process(
-    COMMAND patchelf --set-soname libvulkan_turnip.so "${jni_dir}/libvulkan_turnip.so"
+    COMMAND patchelf
+            --set-soname libvulkan_turnip.so
+            --replace-needed libcutils.so libturnip_cutils.so
+            --replace-needed libhardware.so libturnip_hardware.so
+            "${jni_dir}/libvulkan_turnip.so"
     RESULT_VARIABLE patchelf_result
   )
   if(NOT patchelf_result EQUAL 0)
     message(FATAL_ERROR "Gradle staging: patchelf failed on the Turnip driver")
   endif()
 
-  # The driver links two private platform libraries an app namespace does not expose, so it
-  # cannot be dlopened without stand-ins next to it.
+  # Build the uniquely named Turnip platform shims next to the driver.
   get_filename_component(shim_src
     "${CMAKE_CURRENT_LIST_DIR}/../../android/turnip_shim/shim.c" ABSOLUTE)
-  foreach(part CUTILS:libcutils.so HARDWARE:libhardware.so)
+  foreach(part CUTILS:libturnip_cutils.so HARDWARE:libturnip_hardware.so)
     string(REPLACE ":" ";" part_list "${part}")
     list(GET part_list 0 shim_define)
     list(GET part_list 1 shim_name)

@@ -30,6 +30,8 @@
 #include "volk.h"
 
 #ifdef WITH_GHOST_SDL
+#  include <SDL3/SDL_properties.h>
+#  include <SDL3/SDL_video.h>
 #  include <SDL3/SDL_vulkan.h>
 #endif
 
@@ -1930,6 +1932,32 @@ GHOST_TSuccess GHOST_ContextVK::destroySwapchain()
 }
 
 #ifdef WITH_GHOST_SDL
+#  if defined(__ANDROID__)
+static GHOST_TSuccess ghost_sdl_android_create_surface(SDL_Window *sdl_window,
+                                                       VkInstance vk_instance,
+                                                       VkSurfaceKHR *r_surface)
+{
+  /* When Mesa Turnip is loaded via libadrenotools, volk holds a private libvulkan.so loader
+   * separate from SDL's system loader. Creating the surface directly through
+   * volk::vkCreateAndroidSurfaceKHR using SDL's ANativeWindow* keeps VkInstance and
+   * VkSurfaceKHR on the exact same Vulkan loader instance. */
+  ANativeWindow *native_window = static_cast<ANativeWindow *>(
+      SDL_GetPointerProperty(SDL_GetWindowProperties(sdl_window),
+                             SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER,
+                             nullptr));
+  if (native_window == nullptr) {
+    CLOG_ERROR(&LOG, "SDL window has no Android ANativeWindow pointer.");
+    return GHOST_kFailure;
+  }
+  VkAndroidSurfaceCreateInfoKHR info = {};
+  info.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+  info.window = native_window;
+  VK_CHECK(volk::vkCreateAndroidSurfaceKHR(vk_instance, &info, nullptr, r_surface),
+           GHOST_kFailure);
+  return GHOST_kSuccess;
+}
+#  endif
+
 GHOST_TSuccess GHOST_ContextVK::recreateSurface()
 {
   GHOST_InstanceVK &instance_vk = vulkan_instance.value();
@@ -1947,10 +1975,18 @@ GHOST_TSuccess GHOST_ContextVK::recreateSurface()
   frame_data_.resize(2);
   render_frame_ = 0;
 
+#  if defined(__ANDROID__)
+  if (ghost_sdl_android_create_surface(sdl_window_, instance_vk.vk_instance, &surface_) !=
+      GHOST_kSuccess)
+  {
+    return GHOST_kFailure;
+  }
+#  else
   if (!SDL_Vulkan_CreateSurface(sdl_window_, instance_vk.vk_instance, nullptr, &surface_)) {
     CLOG_ERROR(&LOG, "SDL_Vulkan_CreateSurface failed: %s", SDL_GetError());
     return GHOST_kFailure;
   }
+#  endif
 
   const bool use_hdr_swapchain = hdr_info_ &&
                                  (hdr_info_->wide_gamut_enabled || hdr_info_->hdr_enabled) &&
@@ -1962,7 +1998,12 @@ GHOST_TSuccess GHOST_ContextVK::recreateSurface()
 std::vector<const char *> GHOST_ContextVK::getPlatformSpecificSurfaceExtensions() const
 {
   std::vector<const char *> extensions;
-#if defined(WITH_GHOST_SDL)
+#if defined(WITH_GHOST_SDL) && defined(__ANDROID__)
+  /* Avoid calling SDL_Vulkan_GetInstanceExtensions() on Android so SDL does not load
+   * a separate system libvulkan.so alongside libadrenotools's Turnip loader. */
+  extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+  extensions.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
+#elif defined(WITH_GHOST_SDL)
   /* SDL provides the set of instance extensions its window backend requires. */
   Uint32 sdl_extension_count = 0;
   const char *const *sdl_extensions = SDL_Vulkan_GetInstanceExtensions(&sdl_extension_count);
@@ -2062,8 +2103,13 @@ GHOST_TSuccess GHOST_ContextVK::initializeDrawingContext()
           instance_vk.extensions.enable(extension);
         }
       }
-      /* X11 doesn't use the correct swapchain offset, flipping can squash the first frames. */
+      /* X11 doesn't use the correct swapchain offset, flipping can squash the first frames.
+       * Android handles surface scaling/rotation in SurfaceFlinger and preTransform=IDENTITY
+       * can conflict with VK_EXT_swapchain_maintenance1 scaling flags. */
       const bool use_vk_ext_swapchain_maintenance1 =
+#ifdef __ANDROID__
+          false &&
+#endif
 #ifdef WITH_GHOST_X11
           platform_ != GHOST_kVulkanPlatformX11 &&
 #endif
@@ -2093,7 +2139,13 @@ GHOST_TSuccess GHOST_ContextVK::initializeDrawingContext()
 
   /* Initialize VkSurface */
   if (use_window_surface) {
-#if defined(WITH_GHOST_SDL)
+#if defined(WITH_GHOST_SDL) && defined(__ANDROID__)
+    if (ghost_sdl_android_create_surface(sdl_window_, instance_vk.vk_instance, &surface_) !=
+        GHOST_kSuccess)
+    {
+      return GHOST_kFailure;
+    }
+#elif defined(WITH_GHOST_SDL)
     if (!SDL_Vulkan_CreateSurface(sdl_window_, instance_vk.vk_instance, nullptr, &surface_)) {
       CLOG_ERROR(&LOG, "SDL_Vulkan_CreateSurface failed: %s", SDL_GetError());
       return GHOST_kFailure;

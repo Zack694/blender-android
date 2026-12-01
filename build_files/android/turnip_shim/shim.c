@@ -18,8 +18,11 @@
  */
 
 #include <errno.h>
+#include <inttypes.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/system_properties.h>
 
@@ -62,6 +65,58 @@ int property_get(const char *key, char *value, const char *default_value)
   strncpy(value, default_value, PROP_VALUE_MAX - 1);
   value[PROP_VALUE_MAX - 1] = '\0';
   return (int)strlen(value);
+}
+
+int8_t property_get_bool(const char *key, int8_t default_value)
+{
+  char buf[PROP_VALUE_MAX] = {0};
+  const int len = __system_property_get(key, buf);
+  if (len <= 0) {
+    return default_value;
+  }
+  if (len == 1) {
+    if (buf[0] == '0' || buf[0] == 'n') {
+      return 0;
+    }
+    if (buf[0] == '1' || buf[0] == 'y') {
+      return 1;
+    }
+  }
+  if (strcmp(buf, "false") == 0 || strcmp(buf, "no") == 0 || strcmp(buf, "off") == 0) {
+    return 0;
+  }
+  if (strcmp(buf, "true") == 0 || strcmp(buf, "yes") == 0 || strcmp(buf, "on") == 0) {
+    return 1;
+  }
+  return default_value;
+}
+
+int32_t property_get_int32(const char *key, int32_t default_value)
+{
+  char buf[PROP_VALUE_MAX] = {0};
+  if (__system_property_get(key, buf) <= 0) {
+    return default_value;
+  }
+  char *end = NULL;
+  long long v = strtoll(buf, &end, 0);
+  if (end == buf || *end != '\0') {
+    return default_value;
+  }
+  return (int32_t)v;
+}
+
+int64_t property_get_int64(const char *key, int64_t default_value)
+{
+  char buf[PROP_VALUE_MAX] = {0};
+  if (__system_property_get(key, buf) <= 0) {
+    return default_value;
+  }
+  char *end = NULL;
+  long long v = strtoll(buf, &end, 0);
+  if (end == buf || *end != '\0') {
+    return default_value;
+  }
+  return (int64_t)v;
 }
 
 #endif /* SHIM_CUTILS */

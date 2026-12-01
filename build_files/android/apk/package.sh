@@ -65,13 +65,18 @@ if [ "${BLENDER_ANDROID_TURNIP:-0}" = "1" ]; then
   # Android only extracts native libraries named lib*.so, and the soname must
   # match the file name or the loader will not find it by that name.
   cp "$TURNIP" "$JNI/libvulkan_turnip.so"
-  patchelf --set-soname libvulkan_turnip.so "$JNI/libvulkan_turnip.so"
+  patchelf --set-soname libvulkan_turnip.so \
+    --replace-needed libcutils.so libturnip_cutils.so \
+    --replace-needed libhardware.so libturnip_hardware.so \
+    "$JNI/libvulkan_turnip.so"
 
   # The driver links two private platform libraries that an app namespace does
-  # not expose, so it cannot be dlopened without stand-ins alongside it.
+  # not expose. Use uniquely named shims so they never shadow Android's own
+  # /system/lib64/libcutils.so and libhardware.so inside libadrenotools's hook
+  # namespace (which breaks /system/lib64/libvulkan.so on Android 15/16).
   SHIM_SRC="$SCRIPT_DIR/../turnip_shim/shim.c"
   CLANG="$ANDROID_LLVM_BIN/aarch64-linux-android$ANDROID_API-clang"
-  for part in CUTILS:libcutils.so HARDWARE:libhardware.so; do
+  for part in CUTILS:libturnip_cutils.so HARDWARE:libturnip_hardware.so; do
     out="${part#*:}"
     "$CLANG" -shared -fPIC -O2 -DSHIM_"${part%%:*}" -o "$JNI/$out" "$SHIM_SRC" \
       -Wl,-soname,"$out"

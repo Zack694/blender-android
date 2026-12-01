@@ -73,6 +73,12 @@ case "$CMD" in
 
   libs)
     git lfs install --skip-repo
+
+    echo "=== Fetching Blender source LFS objects from projects.blender.org ==="
+    git config --local lfs.url "https://projects.blender.org/blender/blender.git/info/lfs"
+    git lfs pull
+    rm -rf .git/lfs/objects
+
     echo "=== Cloning lib/android_arm64 ==="
     rm -rf lib/android_arm64
     git clone --depth 1 --branch main \
